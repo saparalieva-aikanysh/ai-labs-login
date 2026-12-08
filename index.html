@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Вход — AI Labs Finance</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background: #f5f5f4; color: #1c1917; }
+  @media (prefers-color-scheme: dark) { body { background: #1c1917; color: #f5f5f4; } .card { background: #292524 !important; border-color: #44403c !important; } .muted { color: #a8a29e !important; } }
+  .card { width: min(420px, 92vw); background: #fff; border: 1px solid #e7e5e4; border-radius: 14px; padding: 28px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .muted { color: #57534e; font-size: 14px; }
+  ul { padding-left: 18px; margin: 12px 0; }
+  .row { display: flex; gap: 10px; margin-top: 20px; }
+  button { flex: 1; font: inherit; padding: 10px 14px; border-radius: 10px; border: 1px solid #d6d3d1; background: transparent; color: inherit; cursor: pointer; }
+  button.primary { background: #166534; border-color: #166534; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: #b91c1c; margin-top: 12px; }
+</style>
+</head>
+<body>
+<main class="card" id="app"><p class="muted">Загрузка…</p></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script>
+(async () => {
+  const SUPABASE_URL = 'https://gdihalhpocmorrvvdxxz.supabase.co';
+  const PUBLISHABLE_KEY = 'sb_publishable_Y9yQCQ37pGFRVUmlWq3nnQ_rwj9tVEv';
+  const ALLOWED_DOMAINS = ['choco.kz', 'freedomailabs.kz'];
+
+  const app = document.getElementById('app');
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const show = html => { app.innerHTML = html; };
+  const fail = msg => show('<h1>Не получилось</h1><p class="err">' + esc(msg) + '</p>');
+
+  const supabase = window.supabase.createClient(SUPABASE_URL, PUBLISHABLE_KEY, {
+    auth: { flowType: 'pkce', detectSessionInUrl: true, persistSession: true }
+  });
+
+  const params = new URLSearchParams(location.search);
+  let authorizationId = params.get('authorization_id') || sessionStorage.getItem('authorization_id');
+  if (!authorizationId) return fail('Нет запроса на подключение. Начните подключение коннектора заново в Claude.');
+  sessionStorage.setItem('authorization_id', authorizationId);
+
+  // Clean the address bar after the Google sign-in return
+  await supabase.auth.getSession();
+  const { data: { user } } = await supabase.auth.getUser();
+
+  if (!user) {
+    show('<h1>AI Labs Finance</h1><p class="muted">Войдите рабочим аккаунтом Google, чтобы подключить коннектор.</p>' +
+         '<div class="row"><button class="primary" id="google">Войти через Google</button></div>');
+    document.getElementById('google').onclick = async () => {
+      const redirectTo = location.origin + location.pathname + '?authorization_id=' + encodeURIComponent(authorizationId);
+      const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo, queryParams: { prompt: 'select_account' } } });
+      if (error) fail(error.message);
+    };
+    return;
+  }
+
+  const email = (user.email || '').toLowerCase();
+  if (!ALLOWED_DOMAINS.some(d => email.endsWith('@' + d))) {
+    await supabase.auth.signOut();
+    return fail('Аккаунт ' + email + ' не из Freedom AI Labs. Войдите рабочей почтой @choco.kz или @freedomailabs.kz.');
+  }
+
+  const { data: details, error } = await supabase.auth.oauth.getAuthorizationDetails(authorizationId);
+  if (error || !details) return fail(error ? error.message : 'Запрос на подключение не найден или устарел.');
+  if (!('authorization_id' in details) && details.redirect_url) {
+    sessionStorage.removeItem('authorization_id');
+    location.href = details.redirect_url;
+    return;
+  }
+
+  show('<h1>Подключить ' + esc(details.client && details.client.name) + '?</h1>' +
+       '<p class="muted">Вы входите как <b>' + esc(email) + '</b>.</p>' +
+       '<p>Коннектор сможет от вашего имени:</p>' +
+       '<ul><li>смотреть расходы и подписки вашей команды;</li><li>готовить и подавать бюджет на месяц, если вы хэд.</li></ul>' +
+       '<p class="muted">Данные по ФОТ коннектору недоступны. Отключить доступ можно в настройках коннекторов Claude.</p>' +
+       '<div class="row"><button id="deny">Отказать</button><button class="primary" id="approve">Разрешить</button></div>');
+
+  const decide = async approve => {
+    document.querySelectorAll('button').forEach(b => b.disabled = true);
+    const fn = approve ? supabase.auth.oauth.approveAuthorization : supabase.auth.oauth.denyAuthorization;
+    const { data, error } = await fn.call(supabase.auth.oauth, authorizationId);
+    if (error) return fail(error.message);
+    sessionStorage.removeItem('authorization_id');
+    location.href = data.redirect_url;
+  };
+  document.getElementById('approve').onclick = () => decide(true);
+  document.getElementById('deny').onclick = () => decide(false);
+})().catch(e => {
+  document.getElementById('app').innerHTML = '<h1>Не получилось</h1><p class="err">' + String(e && e.message || e).replace(/</g, '&lt;') + '</p>';
+});
+</script>
+</body>
+</html>
